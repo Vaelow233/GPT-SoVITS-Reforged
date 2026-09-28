@@ -3,6 +3,7 @@ name = "gpt-sovits"
 version = "0.1.0"
 requires-python = ">=3.11,<3.12"
 dependencies = [
+    "aiosqlite>=0.22.1",
     "av>=11",
     "chardet",
     "cn2an",
@@ -35,6 +36,7 @@ dependencies = [
     "scipy",
     "sentencepiece",
     "split-lang",
+    "sqlalchemy[asyncio]>=2.0.54",
     "starlette==0.41.3",
     "tensorboard",
     "tojyutping",
