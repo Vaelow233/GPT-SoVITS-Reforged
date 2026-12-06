@@ -1,4 +1,6 @@
 import argparse
+from contextlib import contextmanager
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -14,6 +16,14 @@ SOURCES = {
     "HF": "https://huggingface.co/XXXXRT/GPT-SoVITS-Pretrained/resolve/main",
     "HF-Mirror": "https://hf-mirror.com/XXXXRT/GPT-SoVITS-Pretrained/resolve/main",
     "ModelScope": "https://www.modelscope.cn/models/XXXXRT/GPT-SoVITS-Pretrained/resolve/master",
+}
+V5_REVISION = "8f8857563c040d542de108a2c18b0425abd6c9c5"
+V5_DIRECTORY = "gsv-v5-pretrained"
+V5_HOSTS = {"HF": "https://huggingface.co", "HF-Mirror": "https://hf-mirror.com"}
+V5_WEIGHTS = {
+    "s2Gv5dev.pth": (766385517, "16c11fc588a9229a479316a11fc0f518087e79773f5271666a90b39d50460407"),
+    "s2Gv5turbo.pth": (766406144, "287b32a06b7d486f5303ec520468b0728fb01aac8b0f5d86fd5455c9a1d3e022"),
+    "vocoder.pth": (57761163, "b7543c83222aa2105bb4efb56845086bc5f2eeba61243d723ffa062052b3221f"),
 }
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,22 +63,16 @@ def missing_resources(destination, requirements):
     return missing
 
 
-def download(name, cache, source, force=False):
-    archive = cache / name
-    if not force and present(archive):
-        print(f"[CACHE][{source}] {name}", flush=True)
-        return archive
+def download_partial(url, partial, force):
     curl = shutil.which("curl.exe" if os.name == "nt" else "curl")
     if not curl:
         raise RuntimeError("curl is required for downloads.")
-    cache.mkdir(parents=True, exist_ok=True)
-    partial = cache / (name + ".part")
-    print(f"[DOWNLOAD][{source}] {name}", flush=True)
+    partial.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run([
         curl, "--fail", "--location", "--show-error", "--progress-bar",
         "--retry", "3", "--retry-delay", "2", "--connect-timeout", "30",
         "--continue-at", "0" if force else "-",
-        "--output", str(partial), f"{SOURCES[source]}/{name}",
+        "--output", str(partial), url,
     ], check=False)
     if result.returncode:
         raise RuntimeError(
@@ -76,9 +80,69 @@ def download(name, cache, source, force=False):
             "Retry to resume, or use --force if the server rejects resume."
         )
     if not present(partial):
-        raise RuntimeError(f"Downloaded archive is empty: {partial}")
+        raise RuntimeError(f"Downloaded file is empty: {partial}")
+
+
+def download(name, cache, source, force=False):
+    archive = cache / name
+    if not force and present(archive):
+        print(f"[CACHE][{source}] {name}", flush=True)
+        return archive
+    partial = cache / (name + ".part")
+    print(f"[DOWNLOAD][{source}] {name}", flush=True)
+    download_partial(f"{SOURCES[source]}/{name}", partial, force)
     partial.replace(archive)
     return archive
+
+
+@contextmanager
+def v5_download_lock(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    # Closing the handle releases the lock, even if the installer is interrupted.
+    with (directory / ".download.lock").open("a+b") as handle:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError(f"Could not lock the V5 model directory {directory}: {error}") from error
+        yield
+
+
+def matches_weight(path, size, sha256):
+    if not path.is_file() or path.stat().st_size != size:
+        return False
+    with path.open("rb") as weight:
+        return hashlib.file_digest(weight, "sha256").hexdigest() == sha256
+
+
+def install_v5(source, force=False):
+    v5_source = "HF-Mirror" if source == "ModelScope" else source
+    url = f"{V5_HOSTS[v5_source]}/lj1995/GPT-SoVITS/resolve/{V5_REVISION}/{V5_DIRECTORY}"
+    destination = ROOT / "GPT_SoVITS" / "pretrained_models" / V5_DIRECTORY
+    print(f"[SOURCE][V5] {v5_source}", flush=True)
+    with v5_download_lock(destination):
+        for name, (size, sha256) in V5_WEIGHTS.items():
+            target = destination / name
+            if not force and matches_weight(target, size, sha256):
+                print(f"[SKIP][V5] {name}", flush=True)
+                continue
+
+            partial = destination / (name + ".part")
+            if force or not matches_weight(partial, size, sha256):
+                # Resume incomplete transfers. Restart a full-size partial with a bad checksum.
+                restart = force or (partial.is_file() and partial.stat().st_size >= size)
+                print(f"[DOWNLOAD][{v5_source}] {V5_DIRECTORY}/{name}", flush=True)
+                download_partial(f"{url}/{name}", partial, restart)
+                if not matches_weight(partial, size, sha256):
+                    raise RuntimeError(f"V5 weight failed size or SHA-256 verification: {partial}")
+            partial.replace(target)
 
 
 def checked_target(destination, member_name):
@@ -160,7 +224,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=SOURCES, default="ModelScope")
     parser.add_argument("--download-uvr5", action="store_true")
-    parser.add_argument("--force", action="store_true", help="Redownload and re-extract all selected resources")
+    parser.add_argument("--download-v5", action="store_true", help="Install V5 Dev, Turbo, and their shared vocoder")
+    parser.add_argument("--force", action="store_true", help="Redownload all selected resources and reinstall them")
     args = parser.parse_args()
     # Find the installed package without importing it and triggering its own download
     spec = importlib.util.find_spec("pyopenjtalk")
@@ -198,6 +263,8 @@ def main():
     ], **common)
     install("open_jtalk_dic_utf_8-1.11.tar.gz", dictionary_parent,
             ["open_jtalk_dic_utf_8-1.11/sys.dic"], **common)
+    if args.download_v5:
+        install_v5(args.source, force=args.force)
     print(f"[DONE] Model and language resources are ready. Archives retained in: {cache}")
 
 

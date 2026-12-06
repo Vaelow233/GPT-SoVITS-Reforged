@@ -4,6 +4,8 @@ Sync a uv environment and download model/language resources (Windows x64).
 .EXAMPLE
 ./install.ps1 -Device cu128 -Source ModelScope -DownloadUVR5
 .EXAMPLE
+./install.ps1 -Device cu128 -DownloadV5
+.EXAMPLE
 ./install.ps1 -Device cpu -SkipModels
 #>
 [CmdletBinding()]
@@ -11,6 +13,7 @@ param(
     [ValidateSet('cu126', 'cu128', 'cpu')][string]$Device = 'cu128',
     [ValidateSet('HF', 'HF-Mirror', 'ModelScope')][string]$Source = 'ModelScope',
     [switch]$DownloadUVR5,
+    [switch]$DownloadV5,
     [switch]$SkipModels,
     [switch]$Force
 )
@@ -41,6 +44,7 @@ try {
             $downloadArgs = @('run', '--no-sync', '--extra', $backend, 'python',
                 'tools/install_resources.py', '--source', $Source)
             if ($DownloadUVR5) { $downloadArgs += '--download-uvr5' }
+            if ($DownloadV5) { $downloadArgs += '--download-v5' }
             if ($Force) { $downloadArgs += '--force' }
             Invoke-Checked uv $downloadArgs
         }

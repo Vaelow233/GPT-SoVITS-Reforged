@@ -7,7 +7,7 @@ source "$ROOT/tools/uv-common.sh"
 usage() {
     cat <<'EOF'
 Usage: bash install.sh [--device cu126|cu128|cpu] [--source HF|HF-Mirror|ModelScope]
-                       [--download-uvr5] [--skip-models] [--force]
+                       [--download-uvr5] [--download-v5] [--skip-models] [--force]
 Defaults: --device cu128 --source ModelScope
 Requires uv, ffmpeg, cmake and (for model downloads) curl on PATH.
 Uses Python 3.11 and uv.lock. System dependencies are checked, never installed.
@@ -23,6 +23,7 @@ while (($#)); do
         --device) require_value "$@"; device="${2,,}"; shift 2 ;;
         --source) require_value "$@"; source_name="$2"; shift 2 ;;
         --download-uvr5) download_args+=(--download-uvr5); shift ;;
+        --download-v5) download_args+=(--download-v5); shift ;;
         --force) download_args+=(--force); shift ;;
         --skip-models) skip_models=true; shift ;;
         -h|--help) usage; exit 0 ;;

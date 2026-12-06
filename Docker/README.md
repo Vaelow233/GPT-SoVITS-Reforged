@@ -48,6 +48,7 @@ To explicitly download or repair resources:
 
 ```bash
 docker compose run --rm --no-deps cu128 download-models --download-uvr5
+docker compose run --rm --no-deps cu128 download-models --download-v5
 docker compose run --rm --no-deps cu128 download-models --source HF --force
 ```
 

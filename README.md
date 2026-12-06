@@ -49,6 +49,7 @@ Common arguments in `install.ps1`:
 - `-Device <device>`: Select the device you will use. Options: `cu128` (default), `cu126`, `cpu`.
 - `-Source <source>`: Select the source of the models. The script will download models automatically from selected source. Options: `HF`, `HF-Mirror`, `ModelScope` (default).
 - `-DownloadUVR5`: Whether to download the UVR5 model (used to separating vocals or accompaniment and remove reverberation, not necessary).
+- `-DownloadV5` installs v5 Dev, Turbo, and their shared vocoder.
 - `-SkipModels`: Whether skipping the resources download.
 - `-Force`: Whether force to redownload the resources.
 
@@ -69,6 +70,7 @@ Common arguments in `install.sh`:
 - `--device <device>`: Select the device you will use. Options: `cu128` (default), `cu126`, `cpu`.
 - `--source <source>`: Select the source of the models. The script will download models automatically from selected source. Options: `HF`, `HF-Mirror`, `ModelScope` (default).
 - `--download-uvr5`: Whether to download the UVR5 model (used to separating vocals or accompaniment and remove reverberation, not necessary).
+- `--download-v5` installs V5 Dev, Turbo, and their shared vocoder.
 - `--skip-models`: Whether skipping the resources download.
 - `--force`: Whether force to redownload the resources.
 
@@ -91,7 +93,7 @@ See the [Docker Configuration Guide](Docker/README.md) for environment variables
 
 ## Pretrained Models
 
-After installation completes without `-SkipModels` / `--skip-models`, steps 1 and 2 can be skipped.
+A fresh installation without `-SkipModels` / `--skip-models` runs steps 1 and 2 automatically. The base archive includes v1, v2, v3, v4, v2Pro, and v2ProPlus, along with the v3 and v4 vocoders. To repair an older installation that skipped the archive because its baseline files were already present, rerun the base installer with `-Force` / `--force`.
 Step 3 can also be skipped if `-DownloadUVR5` / `--download-uvr5` was specified.
 
 1. Download pretrained models from [GPT-SoVITS Models](https://huggingface.co/lj1995/GPT-SoVITS) and place them in `GPT_SoVITS/pretrained_models`.
@@ -100,7 +102,7 @@ Step 3 can also be skipped if `-DownloadUVR5` / `--download-uvr5` was specified.
    - If you want to use `bs_roformer` or `mel_band_roformer` models for UVR5, you can manually download the model and corresponding configuration file, and put them in `tools/uvr5/uvr5_weights`. **Rename the model file and configuration file, ensure that the model and configuration files have the same and corresponding names except for the suffix**. In addition, the model and configuration file names **must include `roformer`** in order to be recognized as models of the roformer class.
    - The suggestion is to **directly specify the model type** in the model name and configuration file name, such as `mel_band_roformer`, `bs_roformer`. If not specified, the features will be compared from the configuration file to determine which type of model it is. For example, the model `bs_roformer_ep_368_sdr_12.9628.ckpt` and its corresponding configuration file `bs_roformer_ep_368_sdr_12.9628.yaml` are a pair, `kim_mel_band_roformer.ckpt` and `kim_mel_band_roformer.yaml` are also a pair.
 4. The WebUI offers classic Damo ASR for Chinese, [Fun-ASR-Nano](https://github.com/FunAudioLLM/Fun-ASR) for multilingual transcription, and Faster Whisper. Models download on first use when their local copies are missing.
-5. To use V5 Dev or Turbo, download the [V5 pretrained models](https://huggingface.co/lj1995/GPT-SoVITS/tree/main/gsv-v5-pretrained) into `GPT_SoVITS/pretrained_models/gsv-v5-pretrained`, keeping the original filenames.
+5. To install both v5 variants, run `./install.ps1 -DownloadV5` on Windows or `bash install.sh --download-v5` on Linux with your preferred device. This adds about 1.59 GB and verifies the weights against the official checksums. `ModelScope` uses HF-Mirror for these v5 files. For manual setup, put `s2Gv5dev.pth` or `s2Gv5turbo.pth` and the shared `vocoder.pth` in `GPT_SoVITS/pretrained_models/gsv-v5-pretrained`. Both variants use `GPT_SoVITS/pretrained_models/s1v3.ckpt` and the BERT and CNHuBERT directories installed with the base models. See the [official v5 pretrained files](https://huggingface.co/lj1995/GPT-SoVITS/tree/main/gsv-v5-pretrained).
 
 ## Dataset Format
 
