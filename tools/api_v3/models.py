@@ -21,7 +21,7 @@ class Model(RequestModel):
     cnhuhbert_base_path: str
     t2s_weights_path: str
     vits_weights_path: str
-    version: Literal["v1", "v2", "v2Pro", "v2ProPlus", "v3", "v4"]
+    version: Literal["v1", "v2", "v2Pro", "v2ProPlus", "v3", "v4", "v5dev", "v5turbo"]
 
 class Source(RequestModel):
     type: Literal['file']
@@ -54,9 +54,11 @@ class InferenceParameters(RequestModel):
     parallel_infer: bool = True
     repetition_penalty: float = Field(default=1.35, gt=0)
     sample_steps: int = Field(default=32, ge=1)
+    cfg_rate: float | None = Field(default=None, ge=0)
     super_sampling: bool = False
     overlap_length: int = Field(default=2, ge=1)
     min_chunk_length: int = Field(default=16, ge=1)
+    streaming_chunk_seconds: float = Field(default=2.0, ge=0.2, le=5.0)
 
 class InferenceRequest(RequestModel):
     model: str

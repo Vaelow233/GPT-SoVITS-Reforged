@@ -106,14 +106,14 @@ Body:
 }
 ```
 
-| Parameters in body     | Type            | Description                                    |
-|------------------------|-----------------|------------------------------------------------|
-| *`name`                | `string`        | The name of the model (should be unique)       |
-| *`bert_base_path`      | `string` / path | BERT model directory                           |
-| *`cnhuhbert_base_path` | `string` / path | CNHuBERT model directory                       |
-| *`t2s_weights_path`    | `string` / path | GPT weights file                               |
-| *`vits_weights_path`   | `string` / path | SoVITS weights file                            |
-| *`version`             | `string`        | `v1`, `v2`, `v2Pro`, `v2ProPlus`, `v3` or `v4` |
+| Parameters in body     | Type            | Description                                                         |
+|------------------------|-----------------|---------------------------------------------------------------------|
+| *`name`                | `string`        | The name of the model (should be unique)                            |
+| *`bert_base_path`      | `string` / path | BERT model directory                                                |
+| *`cnhuhbert_base_path` | `string` / path | CNHuBERT model directory                                            |
+| *`t2s_weights_path`    | `string` / path | GPT weights file                                                    |
+| *`vits_weights_path`   | `string` / path | SoVITS weights file                                                 |
+| *`version`             | `string`        | `v1`, `v2`, `v2Pro`, `v2ProPlus`, `v3`, `v4`, `v5dev`, or `v5turbo` |
 
 Response Data: *null*
 
@@ -275,16 +275,17 @@ POST /api/v3/infer
 
 Submit an inference task. After validation and queue admission, return HTTP 202 with an `inference_id`; this means the task was accepted. Tasks run one at a time in submission order, including model loading. The server accepts at most 20 unfinished tasks in total, including the running task and queued tasks. A full queue returns HTTP 503 without creating a task.
 
-`parameters` is optional. Omitted parameter fields use the values in the example below. `text` must contain non-whitespace characters, and `model` and `reference` must name existing configurations. `streaming` controls whether audio becomes available in chunks during inference or as one complete result after success; submission is asynchronous in both cases.
+`parameters` is optional. Omitted parameter fields use the defaults below, including the model-specific v5 sampling defaults. `text` must contain non-whitespace characters, and `model` and `reference` must name existing configurations. `streaming` controls whether audio becomes available in chunks during inference or as one complete result after success; submission is asynchronous in both cases.
 
 Supported language values are `auto`, `en`, `zh`, `ja`, `all_zh` and `all_ja` for v1. Other model versions also support `auto_yue`, `yue`, `ko`, `all_yue` and `all_ko`. Both `text_language` and the reference configuration's `language` must be supported by the selected model, otherwise submission returns HTTP 422.
 
 The following combinations are checked when the task executes. Unsupported combinations cause the task to become `failed`, with an explanation in `error`:
 
-- Streaming supports only `v1`, `v2`, `v2Pro`, and `v2ProPlus`. It requires `parallel_infer: false`, `batch_size: 1`, and `split_bucket: false`.
+- Streaming supports `v1`, `v2`, `v2Pro`, `v2ProPlus`, `v5dev`, and `v5turbo`. It requires `parallel_infer: false`, `batch_size: 1`, and `split_bucket: false`.
 - When `split_bucket` is true, `speed_factor` must be 1.0.
-- Parallel inference with v3/v4 does not support `split_bucket: true`.
+- Parallel inference with v3, v4, or v5 requires `split_bucket: false`.
 - `super_sampling: true` is supported only by v3.
+- v5 requires a single reference audio with its transcript. Set `auxiliary` to `[]` in the reference configuration.
 
 Because `parallel_infer` defaults to true, enabling streaming also requires explicitly setting `parameters.parallel_infer` to false.
 
@@ -293,6 +294,8 @@ If preprocessing leaves no synthesizable text, or inference produces no audio sa
 The main reference audio must be between 3 and 10 seconds long. Its duration is checked during task execution. Reference text must contain non-whitespace characters; invalid reference text is rejected when adding the configuration.
 
 Some model versions require additional local weights beyond the paths in the model configuration. 
+
+For v5, point the model configuration at the matching `s2Gv5dev.pth` or `s2Gv5turbo.pth` checkpoint and put the shared v5 `vocoder.pth` in `GPT_SoVITS/pretrained_models/gsv-v5-pretrained`. Both v5 variants return 48 kHz WAV. With streaming enabled, acoustic windows become available as semantic tokens are generated within each text segment. Smaller `streaming_chunk_seconds` values request shorter acoustic windows. The window, reference, and lookahead must fit the v5 model's 1,000-frame context. See the [v5 pretrained files](https://huggingface.co/lj1995/GPT-SoVITS/tree/main/gsv-v5-pretrained).
 
 Parameters: *none*
 
@@ -318,37 +321,41 @@ Body:
     "parallel_infer": true,
     "repetition_penalty": 1.35,
     "sample_steps": 32,
+    "cfg_rate": null,
     "super_sampling": false,
     "overlap_length": 2,
-    "min_chunk_length": 16
+    "min_chunk_length": 16,
+    "streaming_chunk_seconds": 2.0
   },
   "streaming": false
 }
 ```
 
-| Parameters in body              | Type     | Description                                                                                                                               |
-|---------------------------------|----------|-------------------------------------------------------------------------------------------------------------------------------------------|
-| *`model`                        | `string` | The name of the model to use                                                                                                              |
-| *`text`                         | `string` | The text to be synthesized                                                                                                                |
-| *`text_language`                | `string` | The language of the text to be synthesized                                                                                                |
-| *`reference`                    | `string` | The name of the reference audio to use                                                                                                    |
-| `parameters.top_k`              | `int`    | Sampling candidate count; at least 1                                                                                                      |
-| `parameters.top_p`              | `float`  | Nucleus sampling probability; greater than 0 and at most 1                                                                                |
-| `parameters.temperature`        | `float`  | Sampling temperature; greater than 0 and at most 1                                                                                        |
-| `parameters.text_split_method`  | `string` | `cut0`, `cut1`, `cut2`, `cut3`, `cut4` or `cut5`                                                                                          |
-| `parameters.batch_size`         | `int`    | Inference batch size; at least 1                                                                                                          |
-| `parameters.batch_threshold`    | `float`  | Batch grouping threshold; greater than 0 and at most 1                                                                                    |
-| `parameters.split_bucket`       | `bool`   | Enable grouping text segments into batches                                                                                                |
-| `parameters.speed_factor`       | `float`  | Speech speed multiplier; greater than 0                                                                                                   |
-| `parameters.fragment_interval`  | `float`  | Silence between fragments in seconds; at least 0                                                                                          |
-| `parameters.seed`               | `int`    | `-1` for a random seed, or 0 through 4294967295                                                                                           |
-| `parameters.parallel_infer`     | `bool`   | Parallel processing within a task; does not enable concurrent tasks                                                                       |
-| `parameters.repetition_penalty` | `float`  | Repetition penalty; greater than 0                                                                                                        |
-| `parameters.sample_steps`       | `int`    | Sampling steps for v3/v4; must be at least 1; not used for synthesis by other versions                                                    |
-| `parameters.super_sampling`     | `bool`   | Enable v3 audio super-resolution; Enabling this for other versions fails the task                                                         |
-| `parameters.overlap_length`     | `int`    | Semantic-token overlap for streaming; at least 1                                                                                          |
-| `parameters.min_chunk_length`   | `int`    | Minimum streaming chunk length in semantic tokens; must be at least 1; when streaming is enabled, it should greater than `overlap_length` |
-| *`streaming`                    | `bool`   | Whether to stream the audio generated                                                                                                     |
+| Parameters in body                   | Type              | Description                                                                                                      |
+|--------------------------------------|-------------------|------------------------------------------------------------------------------------------------------------------|
+| *`model`                             | `string`          | The name of the model to use                                                                                     |
+| *`text`                              | `string`          | The text to be synthesized                                                                                       |
+| *`text_language`                     | `string`          | The language of the text to be synthesized                                                                       |
+| *`reference`                         | `string`          | The name of the reference audio to use                                                                           |
+| `parameters.top_k`                   | `int`             | Sampling candidate count; at least 1                                                                             |
+| `parameters.top_p`                   | `float`           | Nucleus sampling probability; greater than 0 and at most 1                                                       |
+| `parameters.temperature`             | `float`           | Sampling temperature; greater than 0 and at most 1                                                               |
+| `parameters.text_split_method`       | `string`          | `cut0`, `cut1`, `cut2`, `cut3`, `cut4` or `cut5`                                                                 |
+| `parameters.batch_size`              | `int`             | Inference batch size; at least 1                                                                                 |
+| `parameters.batch_threshold`         | `float`           | Batch grouping threshold; greater than 0 and at most 1                                                           |
+| `parameters.split_bucket`            | `bool`            | Enable grouping text segments into batches                                                                       |
+| `parameters.speed_factor`            | `float`           | Speech speed multiplier; greater than 0                                                                          |
+| `parameters.fragment_interval`       | `float`           | Silence between fragments in seconds; at least 0                                                                 |
+| `parameters.seed`                    | `int`             | `-1` for a random seed, or 0 through 4294967295                                                                  |
+| `parameters.parallel_infer`          | `bool`            | Parallel processing within a task; does not enable concurrent tasks                                              |
+| `parameters.repetition_penalty`      | `float`           | Repetition penalty; greater than 0                                                                               |
+| `parameters.sample_steps`            | `int`             | Sampling steps for v3, v4 and v5. At least 1. Defaults to 4 for `v5turbo` and 32 for v3, v4 and `v5dev`          |
+| `parameters.cfg_rate`                | `float` or `null` | v5 classifier-free guidance. A non-negative number overrides the default of 1.3 for `v5dev` or 0 for `v5turbo`   |
+| `parameters.super_sampling`          | `bool`            | Enable v3 audio super-resolution; Enabling this for other versions fails the task                                |
+| `parameters.overlap_length`          | `int`             | Semantic-token overlap for v1/v2-family streaming. v5 uses a 40 ms acoustic overlap                              |
+| `parameters.min_chunk_length`        | `int`             | Interval for semantic-token updates during streaming. At least 1 and greater than `overlap_length` for streaming |
+| `parameters.streaming_chunk_seconds` | `float`           | Target v5 acoustic window from 0.2 to 5.0 seconds. Defaults to 2.0                                               |
+| *`streaming`                         | `bool`            | Whether to stream the audio generated                                                                            |
 
 All floating-point parameters must be finite. `overlap_length` and `min_chunk_length` must each be at least 1, even when streaming is disabled. Their values do not affect non-streaming synthesis. When streaming is enabled, `min_chunk_length` must be greater than `overlap_length`; otherwise submission returns HTTP 422.
 

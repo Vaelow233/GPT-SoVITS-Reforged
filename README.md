@@ -17,8 +17,6 @@ GPT-SoVITS-Reforged is an unofficial community fork of [GPT-SoVITS](https://gith
 
 For more information about the GPT-SoVITS itself and its models, please go to the original repository [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS).
 
-The Web UI and API v2 support the upstream V5 Dev and Turbo models. See the [API v2 semantic streaming guide](docs/en/semantic_streaming.md) for streaming with V5 and V2ProPlus. The [Reforged API v3 preview](API.md) supports V1 through V4 and the V2Pro variants.
-
 ## Installation & Usage
 
 ### Tested Environments

@@ -1,5 +1,6 @@
 import gc
 import time
+from collections.abc import Iterable, Iterator
 from io import BytesIO
 from typing import Tuple, List, Literal, Any, Optional
 
@@ -10,11 +11,12 @@ from pydantic import BaseModel, ConfigDict
 import torch
 from module.mel_processing import spectrogram_torch, mel_spectrogram_torch
 from module.models import SynthesizerTrnV3
+from module.models_v5 import V5_VERSIONS, synthesize_v5_mel
 from tools.audio_sr import AP_BWE
 
 import torch.nn.functional as F
 
-vocoder_models = ["v3", "v4"]
+vocoder_models = {"v3", "v4"} | V5_VERSIONS
 
 mute_tokens: dict = {
     "v1" : 486,
@@ -23,6 +25,8 @@ mute_tokens: dict = {
     "v2ProPlus": 486,
     "v3" : 486,
     "v4" : 486,
+    "v5dev": 486,
+    "v5turbo": 486,
 }
 
 default_configs = {
@@ -81,6 +85,13 @@ default_configs = {
         "bert_base_path": "GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large",
     },
 }
+
+for version in V5_VERSIONS:
+    default_configs[version] = dict(
+        default_configs["v4"],
+        version=version,
+        vits_weights_path=f"GPT_SoVITS/pretrained_models/gsv-v5-pretrained/s2G{version}.pth",
+    )
 
 
 splits = {
@@ -309,6 +320,18 @@ def norm_spec(x):
 def denorm_spec(x):
     return (x + 1) / 2 * (spec_max - spec_min) + spec_min
 
+def cumulative_semantic_tokens(
+    chunks: Iterable[tuple[torch.Tensor | None, bool]],
+) -> Iterator[tuple[torch.Tensor, bool]]:
+    """Convert semantic token deltas into prefixes, preserving the end marker."""
+    prefix = None
+    for delta, is_final in chunks:
+        if delta is not None and delta.numel():
+            prefix = delta if prefix is None else torch.cat((prefix, delta), dim=-1)
+        if prefix is not None:
+            yield prefix, is_final
+
+
 def sola_algorithm(
         audio_fragments: List[torch.Tensor],
         overlap_len: int,
@@ -363,14 +386,12 @@ class VocoderInferenceConfig(BaseModel):
     precision: torch.dtype
     vits_model: SynthesizerTrnV3
     vocoder_configs: dict
-    model_version: Literal["v3", "v4"]
+    model_version: Literal["v3", "v4", "v5dev", "v5turbo"]
     raw_audio: torch.Tensor
     raw_sr: Any
     vocoder: Any
 
-def using_vocoder_synthesis(
-        config: VocoderInferenceConfig, semantic_tokens: torch.Tensor, phones: torch.Tensor, speed: float = 1.0, sample_steps: int = 32
-):
+def prepare_vocoder_reference(config: VocoderInferenceConfig):
     prompt_semantic_tokens = config.prompt_semantic.unsqueeze(0).unsqueeze(0).to(config.device)
     prompt_phones = torch.LongTensor(config.phones).unsqueeze(0).to(config.device)
     raw_entry = config.refer_spec[0]
@@ -393,8 +414,26 @@ def using_vocoder_synthesis(
     mel2 = mel_fn(ref_audio) if config.model_version == "v3" else mel_fn_v4(ref_audio)
     mel2 = norm_spec(mel2)
     T_min = min(mel2.shape[2], fea_ref.shape[2])
-    mel2 = mel2[:, :, :T_min]
-    fea_ref = fea_ref[:, :, :T_min]
+    return refer_audio_spec, fea_ref[..., :T_min], ge, mel2[..., :T_min]
+
+
+def using_vocoder_synthesis(
+    config: VocoderInferenceConfig,
+    semantic_tokens: torch.Tensor,
+    phones: torch.Tensor,
+    speed: float = 1.0,
+    sample_steps: int = 32,
+    cfg_rate: float | None = None,
+):
+    refer_audio_spec, fea_ref, ge, mel2 = prepare_vocoder_reference(config)
+    fea_todo, _ = config.vits_model.decode_encp(semantic_tokens, phones, refer_audio_spec, ge, speed)
+    if config.model_version in V5_VERSIONS:
+        mel = synthesize_v5_mel(
+            config.vits_model, fea_ref, fea_todo, mel2.to(config.precision), sample_steps, cfg_rate,
+        )
+        return config.vocoder(denorm_spec(mel).to(config.precision))[0, 0]
+
+    T_min = mel2.shape[-1]
     T_ref = config.vocoder_configs["T_ref"]
     T_chunk = config.vocoder_configs["T_chunk"]
     if T_min > T_ref:
@@ -404,7 +443,6 @@ def using_vocoder_synthesis(
     chunk_len = T_chunk - T_min
 
     mel2 = mel2.to(config.precision)
-    fea_todo, ge = config.vits_model.decode_encp(semantic_tokens, phones, refer_audio_spec, ge, speed)
 
     cfm_resss = []
     idx = 0

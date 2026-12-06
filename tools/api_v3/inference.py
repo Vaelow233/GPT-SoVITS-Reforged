@@ -7,6 +7,7 @@ import threading
 import uuid
 from asyncio import QueueFull
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import librosa
 import numpy
@@ -19,6 +20,7 @@ from transformers import AutoTokenizer, AutoModelForMaskedLM
 from AR.models.t2s_lightning_module import Text2SemanticLightningModule
 from BigVGAN.bigvgan import BigVGAN
 from TTS_infer_pack.TextPreprocessor import TextPreprocessor
+from TTS_infer_pack.streaming import stream_v5_windows
 from feature_extractor.cnhubert import CNHubert
 from module.models import SynthesizerTrnV3, SynthesizerTrn, Generator
 from process_ckpt import get_sovits_version_from_path_fast
@@ -64,6 +66,13 @@ def failed_with_message(inference_id: str, message: str):
         inferences[inference_id].status.status = "failed"
         inferences[inference_id].status.error = message
 
+
+def _append_audio(inference_id: str, sr: int, audio: np.ndarray):
+    with lock, result_lock:
+        inference_result[inference_id].append(InferenceResult(sr=sr, audio=audio))
+        inferences[inference_id].status.chunks += 1
+
+
 @torch.no_grad
 def _infer_impl(state: State, inference_id: str):
     with lock:
@@ -95,17 +104,22 @@ def _infer_impl(state: State, inference_id: str):
         parallel_infer = request.parameters.parallel_infer
         repetition_penalty = request.parameters.repetition_penalty
         sample_steps = request.parameters.sample_steps
+        cfg_rate = request.parameters.cfg_rate
         super_sampling = request.parameters.super_sampling
         streaming_mode = request.streaming
         overlap_length = request.parameters.overlap_length
         min_chunk_length = request.parameters.min_chunk_length
         fixed_length_chunk = False
         chunk_split_threshold = 0.0
+        is_v5 = model.version in V5_VERSIONS
 
         ######## 1. Check parameters [79-101] ########
-        if streaming_mode and model.version in vocoder_models:
+        if streaming_mode and model.version in {"v3", "v4"}:
             failed_with_message(inference_id, "SoVITS model with version v3 or v4 doesn't support streaming mode")
             return
+
+        if is_v5 and any(aux_ref_audio_paths):
+            raise ValueError("V5 supports one reference audio; remove auxiliary references")
 
         if streaming_mode and parallel_infer:
             failed_with_message(inference_id, "Streaming mode cannot be enabled when inferring parallel")
@@ -128,7 +142,7 @@ def _infer_impl(state: State, inference_id: str):
             return
 
         if parallel_infer and model.version in vocoder_models and split_bucket:
-            failed_with_message(inference_id, "When inferring parallel, SoVITS model with version v3 or v4 doesn't support splitting bucket")
+            failed_with_message(inference_id, f"{model.version} does not support splitting buckets with parallel inference")
             return
 
         if not os.path.exists(ref_audio_path):
@@ -250,7 +264,7 @@ def _infer_impl(state: State, inference_id: str):
                 vocoder_configs["upsample_rate"] = 256
                 vocoder_configs["overlapped_len"] = 12
 
-            elif model_version == "v4":
+            elif model_version == "v4" or is_v5:
                 vocoder = Generator(
                     initial_channel=100,
                     resblock="1",
@@ -263,8 +277,12 @@ def _infer_impl(state: State, inference_id: str):
                     is_bias=True,
                 )
                 vocoder.remove_weight_norm()
+                vocoder_version = "v5" if is_v5 else "v4"
+                vocoder_path = f"{now_dir}/GPT_SoVITS/pretrained_models/gsv-{vocoder_version}-pretrained/vocoder.pth"
+                if not os.path.isfile(vocoder_path):
+                    raise FileNotFoundError(f"Missing {model_version} vocoder weights: {vocoder_path}")
                 state_dict_g = torch.load(
-                    "%s/GPT_SoVITS/pretrained_models/gsv-v4-pretrained/vocoder.pth" % (now_dir,),
+                    vocoder_path,
                     map_location="cpu",
                     weights_only=False,
                     )
@@ -351,7 +369,7 @@ def _infer_impl(state: State, inference_id: str):
         ######## 4. Infer ########
         if parallel_infer and not streaming_mode:
             t2s_model.model.infer_panel = t2s_model.model.infer_panel_batch_infer
-        elif not parallel_infer and streaming_mode and not use_vocoder:
+        elif streaming_mode:
             t2s_model.model.infer_panel = t2s_model.model.infer_panel_naive
         else:
             t2s_model.model.infer_panel = t2s_model.model.infer_panel_naive_batched
@@ -416,6 +434,36 @@ def _infer_impl(state: State, inference_id: str):
         reference_phones, reference_bert_features, norm_text = text_preprocessor.segment_and_extract_feature_for_text(
             prompt_text, prompt_lang, model.version
         )
+
+        vocoder_config = None
+        if use_vocoder:
+            vocoder_config = VocoderInferenceConfig(
+                device=state.device,
+                prompt_semantic=prompt_semantic,
+                phones=reference_phones,
+                refer_spec=refer_spec,
+                precision=precision,
+                vits_model=vits_model,
+                vocoder_configs=vocoder_configs,
+                model_version=model_version,
+                raw_audio=raw_audio,
+                raw_sr=raw_sr,
+                vocoder=vocoder,
+            )
+
+        if is_v5 and streaming_mode:
+            spec, features, style, mel = prepare_vocoder_reference(vocoder_config)
+            # The upstream window decoder reads the prepared reference from slots 3–6.
+            v5_reference = (None, None, None, spec, features, style, mel.to(precision))
+            v5_stream_options = {
+                "streaming_chunk_seconds": request.parameters.streaming_chunk_seconds,
+                "streaming_lookahead_seconds": 0.12,
+                "streaming_overlap_seconds": 0.04,
+                "gpt_streaming_lookahead_seconds": 0.5,
+                "speed_factor": speed_factor,
+                "sample_steps": sample_steps,
+                "cfg_rate": cfg_rate if cfg_rate is not None else (1.3 if model_version == "v5dev" else 0.0),
+            }
 
         ######## 4.2 Pre-process text ########
         t1 = time.perf_counter()
@@ -545,7 +593,7 @@ def _infer_impl(state: State, inference_id: str):
                 #     ))
                 # print(f"############ {i18n('合成音频')} ############")
                 if not use_vocoder:
-                    ########## Branch 4.3.1.1: The model that using vocoder (model version is v3 or v4) ##########
+                    ########## Branch 4.3.1.1: Decode audio directly ##########
                     if speed_factor == 1.0:
                         ########## Branch 4.3.1.1.1: The speaking speed keeps unchanged (1.0) ##########
                         # print(f"{i18n('并行合成中')}...")
@@ -584,25 +632,13 @@ def _infer_impl(state: State, inference_id: str):
                             ).detach()[0, 0, :]
                             batch_audio_fragment.append(audio_fragment)  ###试试重建不带上prompt部分
                 else:
-                    config = VocoderInferenceConfig(
-                        device=state.device,
-                        prompt_semantic=prompt_semantic,
-                        phones=reference_phones,
-                        refer_spec=refer_spec,
-                        precision=precision,
-                        vits_model=vits_model,
-                        vocoder_configs=vocoder_configs,
-                        model_version=model_version,
-                        raw_audio=raw_audio,
-                        raw_sr=raw_sr,
-                        vocoder=vocoder
-                    )
-                    ########## Branch 4.3.1.2: The model that not using vocoder (model version is NOT BOTH v3 and v4) ##########
-                    if parallel_infer:
+                    ########## Branch 4.3.1.2: Decode mel features and synthesize with the vocoder ##########
+                    if parallel_infer and not is_v5:
                         ########## Branch 4.3.1.2.1 Infer parallel ##########
                         # print(f"{i18n('并行合成中')}...")
                         audio_fragments = using_vocoder_synthesis_batched_infer(
-                            config, idx_list, pred_semantic_list, batch_phones, speed=speed_factor, sample_steps=sample_steps
+                            vocoder_config, idx_list, pred_semantic_list, batch_phones,
+                            speed=speed_factor, sample_steps=sample_steps,
                         )
                         batch_audio_fragment.extend(audio_fragments)
                     else:
@@ -613,7 +649,8 @@ def _infer_impl(state: State, inference_id: str):
                                 pred_semantic_list[i][-idx:].unsqueeze(0).unsqueeze(0)
                             )  # .unsqueeze(0)#mq要多unsqueeze一次
                             audio_fragment = using_vocoder_synthesis(
-                                config, _pred_semantic, phones, speed=speed_factor, sample_steps=sample_steps
+                                vocoder_config, _pred_semantic, phones, speed=speed_factor,
+                                sample_steps=sample_steps, cfg_rate=cfg_rate,
                             )
                             batch_audio_fragment.append(audio_fragment)
 
@@ -635,11 +672,31 @@ def _infer_impl(state: State, inference_id: str):
                     repetition_penalty=repetition_penalty,
                     streaming_mode=True,
                     chunk_length=min_chunk_length,
-                    mute_emb_sim_matrix=mute_emb_sim_matrix if not fixed_length_chunk else None,
+                    mute_emb_sim_matrix=None if is_v5 or fixed_length_chunk else mute_emb_sim_matrix,
                     chunk_split_thershold=chunk_split_threshold,
                 )
                 t4 = time.perf_counter()
                 t_34 += t4 - t3
+                if is_v5:
+                    has_audio = False
+                    with closing(semantic_token_generator), closing(
+                        stream_v5_windows(
+                            vits_model, vocoder, denorm_spec, state.device,
+                            cumulative_semantic_tokens(semantic_token_generator),
+                            batch_phones[0].tolist(), v5_reference, v5_stream_options, threading.Event(),
+                        )
+                    ) as chunks:
+                        for pcm in chunks:
+                            if pcm.size:
+                                _append_audio(inference_id, output_sr, pcm)
+                                has_audio = True
+                    if not has_audio:
+                        raise ValueError("V5 streaming produced no audio for a text segment")
+                    pause_samples = int(output_sr * fragment_interval)
+                    if pause_samples:
+                        _append_audio(inference_id, output_sr, np.zeros(pause_samples, dtype=np.int16))
+                    continue
+
                 phones = batch_phones[0].unsqueeze(0).to(state.device)
                 is_first_chunk = True
 
@@ -813,10 +870,7 @@ def _infer_impl(state: State, inference_id: str):
                 fragment_interval,
                 super_sampling if model.version == "v3" else False,
             )
-            with result_lock:
-                inference_result[inference_id].append(InferenceResult(sr=sr, audio=audio))
-            with lock:
-                inferences[inference_id].status.chunks += 1
+            _append_audio(inference_id, sr, audio)
 
         with result_lock:
             has_audio = any(chunk.audio.size > 0 for chunk in inference_result[inference_id])
@@ -881,6 +935,9 @@ def release_queue(_future):
 async def submit(state: State, request: InferenceRequest, model: Model, audio: ReferenceAudio) -> str:
     if not slots.acquire(blocking=False):
         raise QueueFull
+    if model.version == "v5turbo" and "sample_steps" not in request.parameters.model_fields_set:
+        parameters = request.parameters.model_copy(update={"sample_steps": 4})
+        request = request.model_copy(update={"parameters": parameters})
     inference = Inference(request=request, status=InferenceStatus(exists=True, status="pending", chunks=0, error=None), model=model, reference_audio=audio)
     inference_id = uuid.uuid4().__str__()
     with lock:
