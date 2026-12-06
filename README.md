@@ -17,6 +17,8 @@ GPT-SoVITS-Reforged is an unofficial community fork of [GPT-SoVITS](https://gith
 
 For more information about the GPT-SoVITS itself and its models, please go to the original repository [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS).
 
+The Web UI and API v2 support the upstream V5 Dev and Turbo models. See the [API v2 semantic streaming guide](docs/en/semantic_streaming.md) for streaming with V5 and V2ProPlus. The [Reforged API v3 preview](API.md) supports V1 through V4 and the V2Pro variants.
+
 ## Installation & Usage
 
 ### Tested Environments
@@ -99,8 +101,8 @@ Step 3 can also be skipped if `-DownloadUVR5` / `--download-uvr5` was specified.
 3. For UVR5 (Vocals/Accompaniment Separation & Reverberation Removal, additionally), download models from [UVR5 Weights](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main/uvr5_weights) and place them in `tools/uvr5/uvr5_weights`.
    - If you want to use `bs_roformer` or `mel_band_roformer` models for UVR5, you can manually download the model and corresponding configuration file, and put them in `tools/uvr5/uvr5_weights`. **Rename the model file and configuration file, ensure that the model and configuration files have the same and corresponding names except for the suffix**. In addition, the model and configuration file names **must include `roformer`** in order to be recognized as models of the roformer class.
    - The suggestion is to **directly specify the model type** in the model name and configuration file name, such as `mel_band_roformer`, `bs_roformer`. If not specified, the features will be compared from the configuration file to determine which type of model it is. For example, the model `bs_roformer_ep_368_sdr_12.9628.ckpt` and its corresponding configuration file `bs_roformer_ep_368_sdr_12.9628.yaml` are a pair, `kim_mel_band_roformer.ckpt` and `kim_mel_band_roformer.yaml` are also a pair.
-4. FunASR models are downloaded automatically on first use. The WebUI offers [Fun-ASR-Nano](https://github.com/FunAudioLLM/Fun-ASR) for multilingual and dialect ASR, [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) for fast transcription, and classic Paraformer/UniASR through [FunASR](https://github.com/modelscope/FunASR) for Chinese and Cantonese. To preinstall the classic Chinese models for offline use, download the [ASR model](https://modelscope.cn/models/iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-pytorch/files), [VAD model](https://modelscope.cn/models/iic/speech_fsmn_vad_zh-cn-16k-common-pytorch/files), and [punctuation model](https://modelscope.cn/models/iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch/files) into `tools/asr/models`.
-5. For English or Japanese ASR (additionally), download models from [Faster Whisper Large V3](https://huggingface.co/Systran/faster-whisper-large-v3) and place them in `tools/asr/models/faster-whisper-large-v3`. Also, [other models](https://huggingface.co/Systran) may have the similar effect with smaller disk footprint.
+4. The WebUI offers classic Damo ASR for Chinese, [Fun-ASR-Nano](https://github.com/FunAudioLLM/Fun-ASR) for multilingual transcription, and Faster Whisper. Models download on first use when their local copies are missing.
+5. To use V5 Dev or Turbo, download the [V5 pretrained models](https://huggingface.co/lj1995/GPT-SoVITS/tree/main/gsv-v5-pretrained) into `GPT_SoVITS/pretrained_models/gsv-v5-pretrained`, keeping the original filenames.
 
 ## Dataset Format
 
@@ -159,7 +161,7 @@ bash run-tool.sh --device cpu -- tools/slice_audio.py \
     "<partition_count>"
 ```
 
-Run dataset ASR with FunASR from the following command line. Fun-ASR-Nano is the default for Chinese, English, Japanese, Korean, and automatic language detection; Cantonese keeps the classic FunASR backend.
+Run dataset ASR with Fun-ASR-Nano from the following command line. Cantonese uses the UniASR model, and `--backend damo -l zh` selects classic Damo ASR for Chinese.
 
 ```bash
 bash run-tool.sh --device cpu -- tools/asr/funasr_asr.py -i "<input>" -o "<output>" -l zh
@@ -216,7 +218,6 @@ Special thanks to the original project [GPT-SoVITS](https://github.com/RVC-Boss/
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
 - [FunASR](https://github.com/modelscope/FunASR)
 - [Fun-ASR](https://github.com/FunAudioLLM/Fun-ASR)
-- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)
 - [AP-BWE](https://github.com/yxlu-0102/AP-BWE)
 
 Thankful to @Naozumi520 for providing the Cantonese training set and for the guidance on Cantonese-related knowledge.
